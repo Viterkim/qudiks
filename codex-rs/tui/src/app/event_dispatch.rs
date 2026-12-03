@@ -146,8 +146,10 @@ impl App {
                     | AppEvent::TranscriptCopyClosed
                     | AppEvent::ConfirmDaemonUpdate(_)
                     | AppEvent::RunDaemonUpdate(_)
+                    | AppEvent::RunQudiksUpdate
                     | AppEvent::InsertHistoryCell(_)
                     | AppEvent::CompleteBackgroundCommand(_)
+                    | AppEvent::CopilotStatusUsageLoaded { .. }
                     | AppEvent::CommitRealtimeTranscriptHistory
                     | AppEvent::ParkSideCompanion { .. }
                     | AppEvent::SideCreated { .. }
@@ -331,6 +333,10 @@ impl App {
                 }
                 self.pending_update_action = Some(UpdateAction::Daemon(source));
                 return Ok(self.handle_exit_mode(app_server, ExitMode::Immediate).await);
+            }
+            AppEvent::RunQudiksUpdate => {
+                self.pending_update_action = Some(UpdateAction::QudiksBinary);
+                return Ok(self.handle_exit_mode(app_server, ExitMode::ShutdownFirst).await);
             }
             AppEvent::UserVerificationApproved { prompt_cancelled, thread_id, server_name, request_id } => {
                 if !prompt_cancelled.is_cancelled() {
@@ -2528,6 +2534,15 @@ impl App {
                 );
                 self.overlay = Some(Overlay::Analytics(view));
                 tui.frame_requester().schedule_frame();
+            }
+            AppEvent::CopilotUsageLoaded { request_id, result } => {
+                self.chat_widget.on_copilot_usage_loaded(request_id, result);
+            }
+            AppEvent::CopilotStatusUsageLoaded { report, snapshot } => {
+                if let Some(report) = report.upgrade() {
+                    report.set_copilot_usage(snapshot);
+                    self.chat_widget.request_redraw();
+                }
             }
             AppEvent::OpenRateLimitResetCredits => {
                 let request_id = self.chat_widget.show_rate_limit_reset_loading_popup();
