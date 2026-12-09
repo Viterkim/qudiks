@@ -9,9 +9,11 @@ use crate::session::tests::make_session_and_context;
 use codex_analytics::CompactionPhase;
 use codex_http_client::RetryAfter;
 use codex_protocol::error::CodexErr;
+use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::error::RetryLimitReachedError;
 use codex_protocol::error::UnexpectedResponseError;
 use http::StatusCode;
+use pretty_assertions::assert_eq;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
@@ -51,6 +53,45 @@ async fn first_websocket_retry_notice_requires_a_long_server_delay() {
         &err,
         err.retry_delay(/*retry_count*/ 1).expect("server advice")
     ));
+}
+
+#[tokio::test]
+async fn rate_limits_wait_past_retry_budget() {
+    let (session, turn_context) = make_session_and_context().await;
+    let max_retries = turn_context.provider.info().stream_max_retries();
+    let step_context = StepContext::for_test(Arc::new(turn_context));
+    let mut client_session = session.services.model_client.new_session();
+    let mut retry_state = ResponsesStreamRetryState {
+        retries: max_retries,
+        ..Default::default()
+    };
+
+    tokio::time::pause();
+    for seconds in [1, 2, 4] {
+        let started_at = Instant::now();
+        let advice = RetryAfter::from_delay(Duration::from_millis(1)).expect("retry deadline");
+        handle_response_stream_error(
+            &mut retry_state,
+            CodexErr::new(CodexErrorDetails::RateLimitExceeded(
+                "Try again in 1ms.".into(),
+            ))
+            .with_retry_after(advice),
+            &mut client_session,
+            &session,
+            &step_context,
+            ResponsesStreamRequest::Sampling,
+        )
+        .await
+        .expect("temporary rate limit should keep waiting");
+
+        let delay = Instant::now() - started_at;
+        assert!(
+            (Duration::from_secs(seconds)
+                ..=Duration::from_secs(seconds) + Duration::from_millis(1))
+                .contains(&delay)
+        );
+    }
+    assert_eq!(retry_state.retries, max_retries);
 }
 
 #[test_case::test_case(ResponsesStreamRequest::Sampling; "sampling")]

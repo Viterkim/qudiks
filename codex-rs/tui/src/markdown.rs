@@ -55,7 +55,7 @@ pub(crate) fn render_markdown_for_viewport_with_list_spacing(
         input,
         Some(width),
         /*cwd*/ None,
-        &crate::markdown_render::hide_web_link_destination,
+        &crate::markdown_render::never_hide_link_destination,
         list_spacing,
     );
     let mut rows = Vec::with_capacity(lines.len());

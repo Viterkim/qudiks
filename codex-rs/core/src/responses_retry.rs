@@ -1,7 +1,7 @@
 //! Shared retry and transport fallback decisions for Responses requests.
 //! Required compaction shares sampling's retry policy. Optional post-turn work stays bounded.
 //! Content-filter guidance is recorded for sampling requests before retry decisions.
-//! Server advice controls timing without extending configured retry limits.
+//! Temporary rate limits wait independently of the connection retry budget.
 
 use std::time::Duration;
 
@@ -29,6 +29,8 @@ const LONG_RETRY_WAIT: Duration = Duration::from_secs(10);
 const INITIAL_CONNECTION_RETRY_DELAY: Duration = Duration::from_secs(5);
 const MAX_CONNECTION_RETRY_DELAY: Duration = Duration::from_secs(60);
 const MAX_POST_TURN_REMOTE_COMPACTION_RETRIES: u64 = 2;
+const INITIAL_RATE_LIMIT_RETRY_DELAY: Duration = Duration::from_secs(1);
+const MAX_RATE_LIMIT_RETRY_DELAY: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ResponsesStreamRequest {
@@ -55,6 +57,8 @@ pub(crate) struct ResponsesStreamRetryState {
     retries: u64,
     connection_retries: u64,
     connection_retry_delay: Duration,
+    rate_limit_retries: u64,
+    rate_limit_retry_delay: Duration,
 }
 
 impl Default for ResponsesStreamRetryState {
@@ -63,6 +67,8 @@ impl Default for ResponsesStreamRetryState {
             retries: 0,
             connection_retries: 0,
             connection_retry_delay: INITIAL_CONNECTION_RETRY_DELAY,
+            rate_limit_retries: 0,
+            rate_limit_retry_delay: INITIAL_RATE_LIMIT_RETRY_DELAY,
         }
     }
 }
@@ -74,8 +80,7 @@ pub(crate) struct ExhaustedResponseRetry {
     pub(crate) retry_at: Option<tokio::time::Instant>,
 }
 
-/// Returns `Ok(())` when the caller should retry the request loop, or the original error when
-/// it is terminal or the retry budget is exhausted.
+/// Returns `Ok(())` after waiting to retry, or the original error when retries stop.
 #[tracing::instrument(level = "trace", skip_all, fields(request = ?request))]
 pub(crate) async fn handle_response_stream_error(
     retry_state: &mut ResponsesStreamRetryState,
@@ -118,6 +123,40 @@ pub(crate) async fn handle_response_stream_error(
     let retry_after = err.retry_after();
 
     let post_turn = matches!(phase, Some(CompactionPhase::PostTurn));
+    let mut max_retries = turn_context.provider.info().stream_max_retries();
+    if post_turn && matches!(request, ResponsesStreamRequest::RemoteCompactionV2(_)) {
+        max_retries = max_retries.min(MAX_POST_TURN_REMOTE_COMPACTION_RETRIES);
+    }
+    if max_retries > 0
+        && matches!(request, ResponsesStreamRequest::Sampling)
+        && matches!(err.details(), CodexErrorDetails::RateLimitExceeded(_))
+        && !turn_context.session_source.is_internal()
+    {
+        let now = Instant::now();
+        let retry_at = retry_after
+            .map(RetryAfter::deadline)
+            .unwrap_or(now + delay)
+            .max(now + retry_state.rate_limit_retry_delay);
+        let delay = retry_at.saturating_duration_since(now);
+        retry_state.rate_limit_retries = retry_state.rate_limit_retries.saturating_add(1);
+        codex_client::record_retry!(retry_state.rate_limit_retries, delay, operation);
+        sess.send_event(
+            turn_context,
+            EventMsg::StreamError(StreamErrorEvent {
+                message: format!("Rate limited. Retrying in {:.1}s...", delay.as_secs_f64()),
+                codex_error_info: Some(err.to_codex_protocol_error()),
+                additional_details: Some(err.to_string()),
+            }),
+        )
+        .await;
+        tokio::time::sleep_until(retry_at).await;
+        retry_state.rate_limit_retry_delay = retry_state
+            .rate_limit_retry_delay
+            .saturating_mul(2)
+            .min(MAX_RATE_LIMIT_RETRY_DELAY);
+        return Ok(());
+    }
+
     if turn_context
         .config
         .features
@@ -145,10 +184,6 @@ pub(crate) async fn handle_response_stream_error(
         return Ok(());
     }
 
-    let mut max_retries = turn_context.provider.info().stream_max_retries();
-    if post_turn && matches!(request, ResponsesStreamRequest::RemoteCompactionV2(_)) {
-        max_retries = max_retries.min(MAX_POST_TURN_REMOTE_COMPACTION_RETRIES);
-    }
     let requires_http_fallback = err.requires_http_fallback();
     let switched = (requires_http_fallback || retry_state.retries >= max_retries)
         && client_session.try_switch_fallback_transport(&turn_context.session_telemetry, &err);

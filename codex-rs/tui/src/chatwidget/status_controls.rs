@@ -283,6 +283,30 @@ impl ChatWidget {
                 .insert(request_id, self.active_status.clone());
         }
         self.request_thread_usage_for_status(&report);
+        if self.config.model_provider_id == "github-copilot" {
+            let tx = self.app_event_tx.clone();
+            let codex_home = self.config.codex_home.clone();
+            let auth_route_config = codex_login::AuthRouteConfig::from_http_client_factory(
+                self.config.http_client_factory(),
+            );
+            let status_report = Arc::downgrade(&report);
+            tokio::spawn(async move {
+                let snapshot = tokio::time::timeout(
+                    Duration::from_secs(/*secs*/ 6),
+                    codex_login::github_copilot::fetch_quota_snapshot(
+                        &codex_home,
+                        &auth_route_config,
+                    ),
+                )
+                .await
+                .ok()
+                .and_then(Result::ok);
+                tx.send(AppEvent::CopilotStatusUsageLoaded {
+                    report: status_report,
+                    snapshot,
+                });
+            });
+        }
         let view = super::status_view::StatusView::new(
             report,
             self.app_event_tx.clone(),

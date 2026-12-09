@@ -373,43 +373,6 @@ pub(crate) fn title_encoding() -> crate::terminal_title::TitleEncoding {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WebLinkDisplay {
-    LabelOnly,
-    WithDestination,
-}
-
-pub(crate) fn web_link_display(terminal: &TerminalInfo, term: Option<&str>) -> WebLinkDisplay {
-    if !is_direct_terminal(terminal, term) {
-        return WebLinkDisplay::WithDestination;
-    }
-    match terminal.name {
-        TerminalName::Ghostty
-        | TerminalName::Iterm2
-        | TerminalName::WezTerm
-        | TerminalName::Rex
-        | TerminalName::Orca
-        | TerminalName::Kitty
-        | TerminalName::VsCode
-        | TerminalName::Alacritty
-        | TerminalName::WindowsTerminal
-        | TerminalName::Konsole
-        | TerminalName::GnomeTerminal
-        | TerminalName::Vte => WebLinkDisplay::LabelOnly,
-        TerminalName::AppleTerminal
-        | TerminalName::WarpTerminal
-        | TerminalName::Dumb
-        | TerminalName::Unknown => WebLinkDisplay::WithDestination,
-    }
-}
-
-pub(crate) fn detect_web_link_display() -> WebLinkDisplay {
-    if !direct_stdout() {
-        return WebLinkDisplay::WithDestination;
-    }
-    web_link_display(&terminal_info(), std::env::var("TERM").ok().as_deref())
-}
-
 // VTE 0.54 introduced a parser that safely ignores unknown OSC sequences.
 const MIN_VTE_VERSION_WITH_SAFE_OSC: u32 = 5400;
 
