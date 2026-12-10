@@ -111,7 +111,6 @@ mod list_spacing_tests;
 #[cfg(test)]
 #[path = "markdown_render/task_list_tests.rs"]
 mod task_list_tests;
-pub(crate) use web_links::hide_web_link_destination;
 
 /// Find file destinations in source order, including Codex file citations.
 pub(crate) fn file_links(input: &str, cwd: Option<&Path>) -> Vec<FileLink> {
@@ -149,7 +148,7 @@ pub(crate) fn file_links(input: &str, cwd: Option<&Path>) -> Vec<FileLink> {
 }
 
 pub(crate) fn hide_reader_link_destination(destination: &str) -> bool {
-    hide_web_link_destination(destination) || local_links::sidebar_file_link(destination).is_some()
+    local_links::sidebar_file_link(destination).is_some()
 }
 use web_links::style_bare_links;
 
@@ -474,7 +473,7 @@ pub(crate) fn render_markdown_lines_with_width_and_cwd(
     )
 }
 
-fn never_hide_link_destination(_: &str) -> bool {
+pub(crate) fn never_hide_link_destination(_: &str) -> bool {
     false
 }
 
@@ -524,6 +523,7 @@ struct LinkState {
     verbatim_destination: bool,
     style_label: bool,
     has_visible_label: bool,
+    matching_destination_bytes: Option<usize>,
     /// Pre-rendered display text for local file links.
     ///
     /// Label spans are buffered until the link closes. A label identical to the display
@@ -1124,6 +1124,9 @@ impl<'a, 'policy> Writer<'a, 'policy> {
             self.push_local_link_label_break();
             return;
         }
+        if let Some(link) = self.link.as_mut() {
+            link.matching_destination_bytes = None;
+        }
         self.line_ends_with_local_link_target = false;
         if self.in_table_cell() {
             self.push_table_cell_hard_break();
@@ -1137,6 +1140,9 @@ impl<'a, 'policy> Writer<'a, 'policy> {
         if self.buffer_link_label("\n") {
             self.push_local_link_label_break();
             return;
+        }
+        if let Some(link) = self.link.as_mut() {
+            link.matching_destination_bytes = None;
         }
         if self.in_table_cell() {
             let style = self.inline_styles.last().copied().unwrap_or_default();
@@ -2384,6 +2390,11 @@ impl<'a, 'policy> Writer<'a, 'policy> {
         {
             link.has_visible_label |=
                 !span.content.trim().is_empty() && display_width(&span.content) > 0;
+            link.matching_destination_bytes = link.matching_destination_bytes.and_then(|matched| {
+                link.destination[matched..]
+                    .starts_with(span.content.as_ref())
+                    .then_some(matched + span.content.len())
+            });
             span.style = span.style.patch(self.styles.link);
         }
         span
@@ -2403,6 +2414,7 @@ impl<'a, 'policy> Writer<'a, 'policy> {
             verbatim_destination,
             style_label,
             has_visible_label: false,
+            matching_destination_bytes: Some(0),
             local_target_display: if !style_label && !verbatim_destination {
                 Some(
                     render_local_link_target(&dest_url, self.cwd.as_deref())
@@ -2458,7 +2470,9 @@ impl<'a, 'policy> Writer<'a, 'policy> {
                 if let Some(path) = sidebar_file_link(&link.destination) {
                     self.annotate_document_target(path, link.source, target_width);
                 }
-            } else if link.verbatim_destination
+            } else if (link.verbatim_destination
+                && !(link.has_visible_label
+                    && link.matching_destination_bytes == Some(link.destination.len())))
                 || (!link.has_visible_label && markdown_destination(&link.destination).is_some())
             {
                 let span = Span::styled(link.destination.clone(), self.styles.link);

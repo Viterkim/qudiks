@@ -1,6 +1,7 @@
 use crate::session_runtime::OutputItem;
 use std::sync::Arc;
 
+use super::PendingToolCall;
 use super::RuntimeEvent;
 use super::RuntimeState;
 use super::timers;
@@ -67,7 +68,22 @@ pub(super) fn tool_callback(
     let id = format!("tool-{}", state.next_tool_call_id);
     state.next_tool_call_id = state.next_tool_call_id.saturating_add(1);
     let event_tx = state.event_tx.clone();
-    state.pending_tool_calls.insert(id.clone(), resolver);
+    let polled_shell_session =
+        if tool_name.is_default_namespace() && tool_name.name == "write_stdin" {
+            input
+                .as_ref()
+                .and_then(|input| input["session_id"].as_i64())
+        } else {
+            None
+        };
+    state.pending_tool_calls.insert(
+        id.clone(),
+        PendingToolCall {
+            resolver,
+            tool_index,
+            polled_shell_session,
+        },
+    );
     let _ = event_tx.blocking_send(RuntimeEvent::ToolCall {
         id,
         name: tool_name,

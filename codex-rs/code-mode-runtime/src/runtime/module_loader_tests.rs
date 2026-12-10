@@ -8,6 +8,7 @@ use pretty_assertions::assert_eq;
 use serde_json::json;
 use tokio::sync::mpsc;
 
+use super::super::PendingToolCall;
 use super::super::RuntimeState;
 use super::super::value::v8_value_to_json;
 use super::resolve_tool_response;
@@ -25,6 +26,7 @@ fn discarded_tool_response_is_collectible_before_cell_ends() {
     scope.set_slot(RuntimeState {
         event_tx: event_tx.into(),
         pending_tool_calls: HashMap::new(),
+        running_shell_sessions: Default::default(),
         pending_timeouts: HashMap::new(),
         stored_values: HashMap::new(),
         stored_value_writes: HashMap::new(),
@@ -45,7 +47,14 @@ fn discarded_tool_response_is_collectible_before_cell_ends() {
             .get_slot_mut::<RuntimeState>()
             .expect("runtime state")
             .pending_tool_calls
-            .insert("tool".to_string(), resolver);
+            .insert(
+                "tool".to_string(),
+                PendingToolCall {
+                    resolver,
+                    tool_index: 0,
+                    polled_shell_session: None,
+                },
+            );
         v8::Global::new(scope, promise)
     };
     let response = json!({"content": [{"type": "text", "text": "tool result"}]});

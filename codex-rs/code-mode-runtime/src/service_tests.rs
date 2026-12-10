@@ -549,6 +549,91 @@ fn echo_tool() -> ToolDefinition {
     }
 }
 
+struct ShellSessionDelegate;
+
+impl CodeModeSessionDelegate for ShellSessionDelegate {
+    fn invoke_tool<'a>(
+        &'a self,
+        invocation: CodeModeNestedToolCall,
+        _cancellation_token: CancellationToken,
+    ) -> ToolInvocationFuture<'a> {
+        Box::pin(async move {
+            let result = match invocation.tool_name.name.as_str() {
+                "exec_command" => serde_json::json!({"session_id": 42, "output": "partial"}),
+                "write_stdin" => serde_json::json!({"exit_code": 0, "output": "done"}),
+                name => panic!("unexpected tool {name}"),
+            };
+            Ok(result.into())
+        })
+    }
+
+    fn notify<'a>(
+        &'a self,
+        _call_id: String,
+        _cell_id: CellId,
+        _text: String,
+        _cancellation_token: CancellationToken,
+    ) -> NotificationFuture<'a> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn cell_closed(&self, _cell_id: &CellId) {}
+}
+
+#[tokio::test]
+async fn shell_session_remains_visible_when_code_prints_only_output() {
+    let service = InProcessCodeModeSession::new();
+    let tools = ["exec_command", "write_stdin"].map(|name| ToolDefinition {
+        name: name.to_string(),
+        tool_name: ToolName::plain(name),
+        ..echo_tool()
+    });
+    for (source, expected) in [
+        (
+            r#"text((await tools.exec_command({cmd: "example"})).output);"#,
+            vec![
+                "partial",
+                "Process yielded with session_id 42. Poll with tools.write_stdin({session_id: 42, chars: \"\"}).",
+            ],
+        ),
+        (
+            r#"
+const command = await tools.exec_command({cmd: "example"});
+text((await tools.write_stdin({session_id: command.session_id, chars: ""})).output);
+"#,
+            vec!["done"],
+        ),
+    ] {
+        let started = service
+            .execute(
+                ExecuteRequest {
+                    enabled_tools: tools.to_vec(),
+                    yield_time_ms: None,
+                    ..execute_request(source)
+                },
+                Arc::new(ShellSessionDelegate),
+                /*preempt*/ None,
+            )
+            .await
+            .unwrap();
+        let RuntimeResponse::Result {
+            content_items,
+            error_text: None,
+            ..
+        } = started.initial_response().await.unwrap()
+        else {
+            panic!("expected the cell to finish successfully");
+        };
+        assert_eq!(
+            content_items,
+            expected
+                .into_iter()
+                .map(|text| FunctionCallOutputContentItem::InputText { text: text.into() })
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
 #[test]
 fn catalog_revisions_freeze_each_cells_tools_and_isolate_sessions() {
     let service = InProcessCodeModeSession::new();

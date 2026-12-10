@@ -125,9 +125,7 @@ pub fn create_write_stdin_tool() -> ToolSpec {
 
     ToolSpec::Function(ResponsesApiTool {
         name: "write_stdin".to_string(),
-        description:
-            "Writes characters to an existing unified exec session and returns recent output."
-                .to_string(),
+        description: "Polls an existing exec_command session for output and its exit status. Pass empty chars to wait, or supply input for an interactive session.".to_string(),
         strict: false,
         defer_loading: None,
         parameters: JsonSchema::object(

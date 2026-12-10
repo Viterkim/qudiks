@@ -8,9 +8,13 @@ use codex_utils_cli::CloudOptions;
 use codex_utils_cli::SharedCliOptions;
 use std::path::PathBuf;
 
+pub fn qudiks_release_version() -> &'static str {
+    include_str!("../../tui/assets/qudiks-version").trim()
+}
+
 #[derive(Parser, Debug)]
 #[command(
-    version,
+    version = qudiks_release_version(),
     mut_arg("cloud", |arg| arg.global(true)),
     mut_arg("cloud_env", |arg| arg.global(true)),
     override_usage = "codex exec [OPTIONS] [PROMPT]\n       codex exec [OPTIONS] <COMMAND> [ARGS]"

@@ -1275,7 +1275,7 @@ pub const FEATURES: &[FeatureSpec] = &[
         id: Feature::TuiWorkspace,
         key: "tui_workspace",
         stage: Stage::Stable,
-        default_enabled: true,
+        default_enabled: false,
     },
     FeatureSpec {
         id: Feature::TuiMultiBackend,

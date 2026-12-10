@@ -110,6 +110,7 @@ clearTimeout(earlyTimer); setTimeout(() => {}, 60000);
         scope.set_slot(RuntimeState {
             event_tx: event_tx.into(),
             pending_tool_calls: HashMap::new(),
+            running_shell_sessions: Default::default(),
             pending_timeouts: HashMap::new(),
             stored_values: HashMap::new(),
             stored_value_writes: HashMap::new(),

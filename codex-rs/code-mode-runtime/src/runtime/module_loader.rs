@@ -56,9 +56,29 @@ pub(super) fn resolve_tool_response(
         let state = scope
             .get_slot_mut::<RuntimeState>()
             .ok_or_else(|| "runtime state unavailable".to_string())?;
-        state.pending_tool_calls.remove(id)
-    }
-    .ok_or_else(|| format!("unknown tool call `{id}`"))?;
+        let call = state
+            .pending_tool_calls
+            .remove(id)
+            .ok_or_else(|| format!("unknown tool call `{id}`"))?;
+        if let Ok(CodeModeToolResult::Json(result)) = &response
+            && state
+                .enabled_tools
+                .get(call.tool_index)
+                .is_some_and(|tool| {
+                    tool.tool_name.is_default_namespace()
+                        && matches!(tool.tool_name.name.as_str(), "exec_command" | "write_stdin")
+                })
+        {
+            if let Some(session_id) = result["session_id"].as_i64() {
+                state.running_shell_sessions.insert(session_id);
+            } else if result["exit_code"].is_i64()
+                && let Some(session_id) = call.polled_shell_session
+            {
+                state.running_shell_sessions.remove(&session_id);
+            }
+        }
+        call.resolver
+    };
 
     // Release delivery handles before the cell ends; live promises retain their results.
     v8::scope!(let scope, scope);

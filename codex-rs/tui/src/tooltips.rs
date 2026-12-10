@@ -47,6 +47,9 @@ lazy_static! {
 
 /// Pick a random tooltip to show to the user when starting Codex.
 pub(crate) fn get_tooltip(plan: Option<PlanType>, keymap: &TuiKeymap) -> Option<String> {
+    if plan.is_none() {
+        return Some("Du sparker på shift".to_string());
+    }
     let mut rng = rand::rng();
     preferred_tooltip(&mut rng, plan).or_else(|| pick_tooltip(&mut rng, keymap))
 }
@@ -116,13 +119,13 @@ fn pick_tooltip<R: Rng + ?Sized>(rng: &mut R, keymap: &TuiKeymap) -> Option<Stri
     resolved_tooltips(keymap.as_ref()).choose(rng)
 }
 
-/// Render shared tip styling and links, retaining visible URLs when the terminal needs them.
+/// Render shared tip styling and links with visible URLs.
 pub(crate) fn render_tooltip_lines(tip: &str, width: usize, cwd: &Path) -> Vec<HyperlinkLine> {
     crate::markdown_render::render_streaming_markdown_lines_with_width_and_cwd(
         &format!("**Tip:** {tip}"),
         Some(width),
         Some(cwd),
-        &crate::markdown_render::hide_web_link_destination,
+        &crate::markdown_render::never_hide_link_destination,
         crate::markdown_render::ListSpacing::AfterMultiline,
     )
     .lines

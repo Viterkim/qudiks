@@ -1,11 +1,4 @@
-//! Styling bare links and controlling web destination visibility in semantic Markdown output.
-//!
-//! Terminal identity is a conservative heuristic, not end-to-end capability negotiation. Unknown
-//! terminals and multiplexers retain the destination so a label never hides the only usable URL.
-
-use crate::terminal_capabilities::WebLinkDisplay;
-use crate::terminal_capabilities::detect_web_link_display;
-use std::sync::LazyLock;
+//! Styling for bare links in Markdown output.
 
 use ratatui::style::Style;
 use ratatui::text::Line;
@@ -16,7 +9,6 @@ use crate::terminal_hyperlinks::HyperlinkLine;
 use crate::terminal_hyperlinks::TerminalHyperlink;
 use crate::terminal_hyperlinks::annotate_web_urls_in_line;
 use crate::terminal_hyperlinks::source_text_width;
-use crate::terminal_hyperlinks::web_destination;
 use crate::width::display_width;
 
 /// Give detected links the same affordance as explicit Markdown links, preserving surrounding text.
@@ -73,17 +65,6 @@ pub(super) fn style_bare_links(
     }
     line.line.spans = spans;
     line
-}
-
-impl WebLinkDisplay {
-    fn hide_destination(self, destination: &str) -> bool {
-        self == Self::LabelOnly && web_destination(destination).is_some()
-    }
-}
-
-pub(crate) fn hide_web_link_destination(destination: &str) -> bool {
-    static DISPLAY: LazyLock<WebLinkDisplay> = LazyLock::new(detect_web_link_display);
-    DISPLAY.hide_destination(destination)
 }
 
 #[cfg(test)]
