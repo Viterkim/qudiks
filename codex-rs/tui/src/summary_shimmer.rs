@@ -21,6 +21,8 @@ use crate::text_formatting::contains_rtl_or_arabic_number;
 
 const START_DELAY: Duration = Duration::from_millis(/*millis*/ 600);
 const SWEEP_SECONDS: f64 = 1.0;
+pub(super) const FIRST_SWEEP_DURATION: Duration =
+    START_DELAY.saturating_add(Duration::from_secs(1));
 const INTERVAL_SECONDS: f64 = 4.0;
 const FADE_SECONDS: f64 = 0.1;
 const REVEAL_SECONDS: f64 = 0.74;

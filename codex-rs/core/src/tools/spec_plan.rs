@@ -17,7 +17,9 @@ use crate::tools::handlers::ENVIRONMENT_ID_DESCRIPTION;
 use crate::tools::handlers::EnvironmentInfoHandler;
 use crate::tools::handlers::ExecCommandHandler;
 use crate::tools::handlers::ExecCommandHandlerOptions;
+use crate::tools::handlers::ExecCommandToolKind;
 use crate::tools::handlers::GetContextRemainingHandler;
+use crate::tools::handlers::GrokWriteBashHandler;
 use crate::tools::handlers::LEGACY_ENVIRONMENT_ID_DESCRIPTION;
 use crate::tools::handlers::ListAvailablePluginsToInstallHandler;
 use crate::tools::handlers::ListMcpResourceTemplatesHandler;
@@ -84,6 +86,8 @@ use codex_features::Feature;
 use codex_features::SleepToolMode;
 use codex_login::AuthManager;
 use codex_mcp::CODEX_APPS_MCP_SERVER_NAME;
+use codex_model_provider::GITHUB_COPILOT_PROVIDER_NAME;
+use codex_model_provider_info::WireApi;
 use codex_prompts::ResolvedModelMessages;
 use codex_protocol::DEFAULT_FUNCTION_NAMESPACE;
 use codex_protocol::account::PlanType;
@@ -216,7 +220,7 @@ pub(crate) fn build_tool_router(
         );
     }
     // Don't replace a client search function just to defer tools we can expose directly.
-    let can_defer_tools = tool_search_enabled(model_info, &registry)
+    let can_defer_tools = tool_search_enabled(turn_context, model_info, &registry)
         && !dynamic_tools.iter().any(|tool| match tool {
             DynamicToolSpec::Function(tool) => tool.name == TOOL_SEARCH_TOOL_NAME,
             DynamicToolSpec::Namespace(namespace) => namespace.name == TOOL_SEARCH_TOOL_NAME,
@@ -377,7 +381,7 @@ fn apply_mcp_tool_exposure_policy(
         }
     }
 
-    let search_enabled = tool_search_enabled(model_info, registry);
+    let search_enabled = tool_search_enabled(turn_context, model_info, registry);
     let mode = effective_tool_mode(turn_context, model_info);
     let can_exec = exec_enabled(mode, registry);
     for tool in registry.entries_mut() {
@@ -458,7 +462,7 @@ pub(crate) fn build_core_tool_registry(
     let mut registry = ToolRegistry::default();
     let context = CoreToolPlanContext {
         tool_policy: &Default::default(),
-        can_defer_tools: tool_search_enabled(model_info, &registry),
+        can_defer_tools: tool_search_enabled(turn_context, model_info, &registry),
         turn_context,
         model_info,
         environments,
@@ -563,7 +567,7 @@ pub(crate) fn finalize_tool_router(
         tool.is_trusted
             && namespace.is_some_and(|namespace| name.namespace.as_deref() == Some(namespace))
     };
-    let search_exposure = if tool_search_enabled(model_info, &registry)
+    let search_exposure = if tool_search_enabled(turn_context, model_info, &registry)
         && registry.entries().any(|tool| {
             tool.runtime.tool_name() != tool_search_name
                 && tool.exposure.is_deferred()
@@ -961,13 +965,24 @@ fn hosted_model_tool_specs(
     registered_extension_tool_names: &[ToolName],
 ) -> Vec<ToolSpec> {
     // Responses Lite accepts schemas for client-executed tools, not hosted Responses tools.
-    if model_info.use_responses_lite {
+    if model_info.use_responses_lite
+        || turn_context.provider.info().wire_api != WireApi::Responses
+        || (turn_context.provider.info().name == GITHUB_COPILOT_PROVIDER_NAME
+            && (model_info.slug.starts_with("gemini-")
+                || model_info.slug.starts_with("kimi-")
+                || matches!(
+                    model_info.slug.as_str(),
+                    "claude-sonnet-5.5" | "claude-opus-5.5"
+                )))
+    {
         return Vec::new();
     }
 
     let mut specs = Vec::new();
     let standalone_web_search_available = standalone_web_search_enabled(turn_context, model_info)
-        && registered_extension_tool_names.contains(&ToolName::namespaced("web", "run"));
+        && registered_extension_tool_names.iter().any(|tool_name| {
+            standalone_web_tool_matches_model(tool_name, turn_context, model_info)
+        });
     // `Some(Cached/Live/Disabled)` are the options for mode when standalone search is unavailable
     // and the provider supports hosted search. `None` prevents emitting a hosted search tool.
     let web_search_mode = (!suppress_native
@@ -987,11 +1002,19 @@ fn hosted_model_tool_specs(
     specs
 }
 
+pub(crate) fn search_tool_enabled(turn_context: &TurnContext, model_info: &ModelInfo) -> bool {
+    model_info.supports_search_tool && namespace_tools_enabled(turn_context, model_info)
+}
+
 pub(crate) fn tool_suggest_enabled(turn_context: &TurnContext) -> bool {
     let features = turn_context.config.features.get();
     features.enabled(Feature::ToolSuggest)
         && features.enabled(Feature::Apps)
         && features.enabled(Feature::Plugins)
+}
+
+fn namespace_tools_enabled(turn_context: &TurnContext, model_info: &ModelInfo) -> bool {
+    turn_context.provider.supports_namespace_tools(model_info)
 }
 
 fn multi_agent_v2_enabled(turn_context: &TurnContext) -> bool {
@@ -1059,7 +1082,9 @@ fn required_child_management_tool_names(
             &[v3_report_tool(turn_context), "stop_agent", "list_agents"],
         ),
         MultiAgentVersion::V2 => (
-            turn_context.config.multi_agent_v2.tool_namespace.as_deref(),
+            namespace_tools_enabled(turn_context, model_info)
+                .then_some(turn_context.config.multi_agent_v2.tool_namespace.as_deref())
+                .flatten(),
             if turn_context.config.multi_agent_v2.disable_direct_message {
                 &["interrupt_agent", "list_agents"]
             } else {
@@ -1192,8 +1217,12 @@ fn exec_enabled(mode: ToolMode, registry: &ToolRegistry) -> bool {
             .allows(&ToolName::plain(codex_code_mode::PUBLIC_TOOL_NAME))
 }
 
-fn tool_search_enabled(model: &ModelInfo, registry: &ToolRegistry) -> bool {
-    model.supports_search_tool
+fn tool_search_enabled(
+    turn_context: &TurnContext,
+    model_info: &ModelInfo,
+    registry: &ToolRegistry,
+) -> bool {
+    search_tool_enabled(turn_context, model_info)
         && registry
             .tool_policy
             .allows(&ToolName::plain(TOOL_SEARCH_TOOL_NAME))
@@ -1278,11 +1307,15 @@ fn register_code_mode_executors(
     let mut code_mode_tool_names = BTreeMap::new();
     let mut code_mode_nested_tool_specs = Vec::new();
     let mut exec_prompt_tool_specs = Vec::new();
+    // Copilot can discover app schemas through ALL_TOOLS without sending them on every turn.
+    let defer_third_party_schemas = tool_mode == ToolMode::CodeModeOnly
+        && turn_context.provider.info().name == GITHUB_COPILOT_PROVIDER_NAME;
     for (name, spec, tool) in code_mode_tools(turn_context, model_info, registry) {
         code_mode_tool_names.insert(name, tool.runtime.tool_name());
         // Deferred tools need an execution route, but the prompt only describes how
         // to discover them. Direct tools already carry their JavaScript declarations.
         if tool.exposure != ToolExposure::Deferred
+            && !(defer_third_party_schemas && tool.runtime.is_third_party_tool())
             && !is_directly_visible(turn_context, model_info, tool)
         {
             exec_prompt_tool_specs.push(Arc::clone(&spec));
@@ -1478,13 +1511,33 @@ fn suppress_native_search(turn: &TurnContext, apps_enabled: bool) -> bool {
 }
 
 fn standalone_web_search_enabled(turn_context: &TurnContext, model_info: &ModelInfo) -> bool {
-    turn_context.provider.capabilities().web_search
+    (namespace_tools_enabled(turn_context, model_info)
+        || turn_context.provider.info().supports_standalone_web_search)
+        && turn_context.provider.capabilities().web_search
         && (model_info.use_responses_lite
+            || turn_context.provider.info().supports_standalone_web_search
             || turn_context
                 .config
                 .features
                 .get()
                 .enabled(Feature::StandaloneWebSearch))
+}
+
+fn is_copilot_grok(turn_context: &TurnContext, model_info: &ModelInfo) -> bool {
+    turn_context.provider.info().name == GITHUB_COPILOT_PROVIDER_NAME
+        && model_info.slug.starts_with("grok")
+}
+
+fn standalone_web_tool_matches_model(
+    tool_name: &ToolName,
+    turn_context: &TurnContext,
+    model_info: &ModelInfo,
+) -> bool {
+    if is_copilot_grok(turn_context, model_info) {
+        tool_name == &ToolName::plain("web_search") || tool_name == &ToolName::plain("browse_page")
+    } else {
+        tool_name == &ToolName::namespaced("web", "run")
+    }
 }
 
 fn tool_environment_mode(environments: &TurnEnvironmentSnapshot) -> ToolEnvironmentMode {
@@ -1527,6 +1580,7 @@ fn add_shell_tools(context: &CoreToolPlanContext<'_>, registry: &mut ToolRegistr
     }
     let exec_permission_approvals_enabled = features.enabled(Feature::ExecPermissionApprovals)
         && context.tool_policy.expose_additional_permissions;
+    let grok_compat = is_copilot_grok(turn_context, context.model_info) && !cfg!(windows);
     let options = ExecCommandHandlerOptions {
         allow_tty: features.enabled(Feature::UnifiedExecTty),
         exec_permission_approvals_enabled,
@@ -1538,15 +1592,48 @@ fn add_shell_tools(context: &CoreToolPlanContext<'_>, registry: &mut ToolRegistr
                 .as_ref()
                 .is_some_and(|shell| shell.shell_type == crate::shell::ShellType::PowerShell)
         }),
+        tool_kind: ExecCommandToolKind::Codex,
     };
     if features.enabled(Feature::UnifiedExec) {
-        registry.add(ExecCommandHandler::new(options));
-        registry.add(WriteStdinHandler);
+        if grok_compat {
+            registry.add(ExecCommandHandler::new(ExecCommandHandlerOptions {
+                tool_kind: ExecCommandToolKind::GrokBash,
+                ..options
+            }));
+            registry.add(GrokWriteBashHandler);
+            for tool_kind in [
+                ExecCommandToolKind::GrokReadFile,
+                ExecCommandToolKind::GrokEditFile,
+                ExecCommandToolKind::GrokWriteFile,
+            ] {
+                registry.add(ExecCommandHandler::one_shot(ExecCommandHandlerOptions {
+                    tool_kind,
+                    ..options
+                }));
+            }
+        } else {
+            registry.add(ExecCommandHandler::new(options));
+            registry.add(WriteStdinHandler);
+        }
     } else {
         // Managed requirements are the only configuration path that can keep
         // unified exec disabled. Preserve command execution without exposing a
         // resumable process or write_stdin authority prohibited by policy.
-        registry.add(ExecCommandHandler::one_shot(options));
+        if grok_compat {
+            for tool_kind in [
+                ExecCommandToolKind::GrokBash,
+                ExecCommandToolKind::GrokReadFile,
+                ExecCommandToolKind::GrokEditFile,
+                ExecCommandToolKind::GrokWriteFile,
+            ] {
+                registry.add(ExecCommandHandler::one_shot(ExecCommandHandlerOptions {
+                    tool_kind,
+                    ..options
+                }));
+            }
+        } else {
+            registry.add(ExecCommandHandler::one_shot(options));
+        }
     }
 }
 
@@ -1796,9 +1883,9 @@ fn add_core_utility_tools(
         ));
     }
 
-    if context.model_info.apply_patch_tool_type.is_some() {
+    if let Some(tool_type) = context.model_info.apply_patch_tool_type.clone() {
         let include_environment_id = matches!(environment_mode, ToolEnvironmentMode::Multiple);
-        registry.add(ApplyPatchHandler::new(include_environment_id));
+        registry.add(ApplyPatchHandler::new(tool_type, include_environment_id));
     }
 
     if context
@@ -1880,12 +1967,23 @@ fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut Too
                 .model_info
                 .multi_agent_tools_in_code_mode
                 .unwrap_or(!turn_context.config.multi_agent_v2.non_code_mode_only);
-            let exposure = if tools_in_code_mode {
+
+            // Copilot reserves direct collaboration schemas, including encrypted message fields.
+            // Code Mode keeps these local tools callable across model families.
+            let exposure = if turn_context.provider.info().name == GITHUB_COPILOT_PROVIDER_NAME
+                && matches!(
+                    effective_tool_mode(turn_context, context.model_info),
+                    ToolMode::CodeMode | ToolMode::CodeModeOnly
+                ) {
+                ToolExposure::CodeModeOnly
+            } else if tools_in_code_mode {
                 ToolExposure::Direct
             } else {
                 ToolExposure::DirectModelOnly
             };
-            let tool_namespace = turn_context.config.multi_agent_v2.tool_namespace.as_deref();
+            let tool_namespace = namespace_tools_enabled(turn_context, context.model_info)
+                .then_some(turn_context.config.multi_agent_v2.tool_namespace.as_deref())
+                .flatten();
             let native_review = if turn_context
                 .config
                 .guardian_native_multi_agent_history_enabled()
@@ -2123,7 +2221,14 @@ fn append_extension_tool_executors(
 
     for executor in executors {
         let tool_name = executor.tool_name();
-        let is_standalone_web_search = tool_name == ToolName::namespaced("web", "run");
+        let is_any_standalone_web_search = tool_name == ToolName::namespaced("web", "run")
+            || tool_name == ToolName::plain("web_search")
+            || tool_name == ToolName::plain("browse_page");
+        let is_standalone_web_search =
+            standalone_web_tool_matches_model(&tool_name, turn_context, model_info);
+        if is_any_standalone_web_search && !is_standalone_web_search {
+            continue;
+        }
         if is_standalone_web_search && (!standalone_web_search_enabled || !web_search_mode_on) {
             continue;
         }

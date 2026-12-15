@@ -53,6 +53,7 @@ struct CachedTransport {
 #[derive(PartialEq, Eq)]
 struct TransportKey {
     connection: ResponsesConnectionKey,
+    endpoint: &'static str,
     runtime_id: Option<String>,
     redirects: ClientRedirectPolicy,
     factory: HttpClientFactory,
@@ -70,9 +71,11 @@ impl ResponsesTransportCache {
     pub(super) async fn for_request(
         &mut self,
         setup: &CurrentClientSetup,
+        endpoint: &'static str,
     ) -> Result<(ReqwestTransport, TransportPreparation)> {
         let key = TransportKey {
             connection: ResponsesConnectionKey::new(&setup.api_provider, setup.auth_revision),
+            endpoint,
             runtime_id: setup.runtime_id.clone(),
             redirects: setup.http_redirect_policy(),
             factory: setup.http_client_factory.clone(),
@@ -103,7 +106,7 @@ impl ResponsesTransportCache {
         // Proxy discovery may outlive cancellation. Keep it off the runtime
         // without holding the shared client-build permit across unrelated turns.
         let factory = key.factory.clone();
-        let url = setup.api_provider.url_for_path("/responses");
+        let url = setup.api_provider.url_for_path(endpoint);
         let settings = settings.map(Arc::new);
         let build_settings = settings.clone();
         let client = tokio::task::spawn_blocking(move || {

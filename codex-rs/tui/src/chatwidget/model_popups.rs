@@ -315,13 +315,20 @@ impl ChatWidget {
             });
         }
 
-        let header = self.model_menu_header("Select Model and Effort", "");
+        let multi_digit_shortcuts = items.len() > 9;
+        let subtitle = if multi_digit_shortcuts {
+            "Type a row number and press Enter."
+        } else {
+            ""
+        };
+        let header = self.model_menu_header("Select Model and Effort", subtitle);
         self.show_model_selection_view(
             model_ids,
             SelectionViewParams {
                 view_id: Some(view_id),
                 items,
                 header,
+                multi_digit_shortcuts,
                 ..SelectionViewParams::picker()
             },
         );
@@ -425,16 +432,13 @@ impl ChatWidget {
             )
         } else if let Some(plan_mask) = collaboration_modes::plan_mask(self.model_catalog.as_ref())
         {
-            match plan_mask
-                .reasoning_effort
-                .as_ref()
-                .and_then(|effort| effort.as_ref())
-            {
-                Some(plan_effort) => format!(
+            match plan_mask.reasoning_effort.as_ref() {
+                Some(Some(plan_effort)) => format!(
                     "built-in Plan default ({})",
                     Self::reasoning_effort_sentence_label(plan_effort)
                 ),
-                None => "built-in Plan default (no reasoning)".to_string(),
+                Some(None) => "built-in Plan default (no reasoning)".to_string(),
+                None => "global default reasoning".to_string(),
             }
         } else {
             "built-in Plan default".to_string()

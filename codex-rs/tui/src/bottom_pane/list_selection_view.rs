@@ -247,6 +247,8 @@ pub(crate) struct SelectionViewParams {
     pub search_editor: Option<Box<super::TextArea>>,
     /// Use ordinal digits in the gutter; when false, use only each row's explicit shortcut.
     pub auto_number_shortcuts: bool,
+    /// Let users type a multi-digit row number and confirm it with the accept key.
+    pub multi_digit_shortcuts: bool,
     pub search_placeholder: Option<String>,
     pub col_width_mode: ColumnWidthMode,
     pub row_display: SelectionRowDisplay,
@@ -316,6 +318,7 @@ impl Default for SelectionViewParams {
             search_mode: SearchMode::default(),
             search_editor: None,
             auto_number_shortcuts: true,
+            multi_digit_shortcuts: false,
             search_placeholder: None,
             col_width_mode: ColumnWidthMode::AutoVisible,
             row_display: SelectionRowDisplay::Wrapped,
@@ -376,6 +379,8 @@ pub(crate) struct ListSelectionView {
     search_editor: Option<Box<super::TextArea>>,
     search_active: bool,
     auto_number_shortcuts: bool,
+    multi_digit_shortcuts: bool,
+    pending_row_number: Option<usize>,
     search_query: String,
     search_placeholder: Option<String>,
     col_width_mode: ColumnWidthMode,
@@ -536,6 +541,10 @@ impl ListSelectionView {
             search_active,
             search_query,
             auto_number_shortcuts: params.auto_number_shortcuts,
+            multi_digit_shortcuts: params.multi_digit_shortcuts
+                && params.auto_number_shortcuts
+                && !params.is_searchable,
+            pending_row_number: None,
             search_placeholder: if params.is_searchable {
                 params.search_placeholder
             } else {
@@ -809,7 +818,9 @@ impl ListSelectionView {
                         format!("{prefix}    {label}. ")
                     } else {
                         enabled_row_number += 1;
-                        if enabled_row_number <= 9 {
+                        if self.multi_digit_shortcuts {
+                            format!("{prefix} {enabled_row_number:>enabled_row_number_width$}. ")
+                        } else if enabled_row_number <= 9 {
                             format!("{prefix} {enabled_row_number}. ")
                         } else {
                             let number_width = enabled_row_number.to_string().len();
@@ -1374,6 +1385,36 @@ impl BottomPaneView for ListSelectionView {
             !search_field_visible || !is_plain_text_key_event(key_event);
         let allow_plain_char_actions =
             !self.on_demand_search_active() || !is_plain_text_key_event(key_event);
+
+        if self.multi_digit_shortcuts
+            && self.keymap.action_for(key_event).is_none()
+            && is_plain_text_key_event(key_event)
+            && let KeyCode::Char(digit) = key_event.code
+            && let Some(digit) = digit.to_digit(/*radix*/ 10)
+        {
+            let number = self
+                .pending_row_number
+                .unwrap_or_default()
+                .saturating_mul(10)
+                .saturating_add(digit as usize);
+            self.pending_row_number = Some(number);
+            if let Some(idx) = self.actual_idx_for_enabled_number(number) {
+                let previous = self.selected_actual_idx();
+                self.state.selected_idx = Some(idx);
+                let len = self.visible_len();
+                self.state.ensure_visible(len, self.visible_rows(len));
+                if previous != Some(idx) {
+                    self.fire_selection_changed();
+                }
+            }
+            return;
+        }
+        if let Some(number) = self.pending_row_number.take()
+            && self.keymap.accept.is_pressed(key_event)
+            && self.actual_idx_for_enabled_number(number).is_none()
+        {
+            return;
+        }
 
         match key_event {
             _ if self
@@ -3066,6 +3107,34 @@ mod tests {
         view.handle_key_event(KeyEvent::from(KeyCode::Down));
         view.handle_key_event(KeyEvent::from(KeyCode::Enter));
         assert_eq!(view.take_last_selected_index(), Some(9));
+    }
+
+    #[test]
+    fn multi_digit_shortcuts_select_rows_past_nine() {
+        let (tx, _rx) = unbounded_channel();
+        let mut view = new_view(
+            SelectionViewParams {
+                items: (1..=12)
+                    .map(|n| SelectionItem {
+                        name: format!("Row {n}"),
+                        ..Default::default()
+                    })
+                    .collect(),
+                multi_digit_shortcuts: true,
+                ..Default::default()
+            },
+            AppEventSender::new(tx),
+        );
+        assert_eq!(view.build_rows()[9].name_prefix_spans[0].content, "  10. ");
+        for (number, index) in [("9", 8), ("10", 9)] {
+            for digit in number.chars() {
+                view.handle_key_event(KeyCode::Char(digit).into());
+            }
+            assert_eq!(view.selected_index(), Some(index));
+            assert_eq!(view.take_last_selected_index(), None);
+            view.handle_key_event(KeyCode::Enter.into());
+            assert_eq!(view.take_last_selected_index(), Some(index));
+        }
     }
 
     #[test]

@@ -132,6 +132,7 @@ impl ChatWidget {
             ConfigToggle::AutomaticRecaps
             | ConfigToggle::AutoCloseCommandCenter
             | ConfigToggle::CollapseTurnDetails
+            | ConfigToggle::CopilotUsageIndicator
             | ConfigToggle::CopyOnSelectClearSelection
             | ConfigToggle::Notifications
             | ConfigToggle::StartInVimMode
@@ -141,6 +142,9 @@ impl ChatWidget {
             && let Some(pet) = self.ambient_pet.as_mut()
         {
             pet.set_animations_enabled(tui.animations);
+        }
+        if setting == ConfigToggle::CopilotUsageIndicator {
+            self.refresh_copilot_usage_indicator();
         }
     }
 
@@ -181,6 +185,7 @@ impl ChatWidget {
                 | ConfigToggle::PasteDetection
                 | ConfigToggle::StartInVimMode
                 | ConfigToggle::StatusLineColors
+                | ConfigToggle::CopilotUsageIndicator
                 | ConfigToggle::Tips => {}
             }
         }
@@ -226,6 +231,7 @@ impl ChatWidget {
         ConfigPanelStatus {
             transcript_mode: self.local_settings.transcript_mode,
             workspace_enabled: self.local_settings.workspace_enabled(self.config_ref()),
+            github_copilot: self.config.model_provider_id == "github-copilot",
             copy_on_select: self.local_settings.copy_on_select(),
             right_click_paste: crate::app::PasteEnvironment::detect().status(
                 self.local_settings.tui.right_click_paste,

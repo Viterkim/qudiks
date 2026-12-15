@@ -76,11 +76,7 @@ pub(crate) fn with_visible_local_paths<T>(render: impl FnOnce() -> T) -> T {
 }
 
 pub(crate) fn hide_transcript_destination(destination: &str) -> bool {
-    if document_links_enabled() {
-        super::hide_reader_link_destination(destination)
-    } else {
-        super::hide_web_link_destination(destination)
-    }
+    document_links_enabled() && super::hide_reader_link_destination(destination)
 }
 
 pub(crate) fn document_links_enabled() -> bool {

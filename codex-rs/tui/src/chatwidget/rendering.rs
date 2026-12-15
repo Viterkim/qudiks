@@ -17,19 +17,24 @@ use ratatui::text::Span;
 use ratatui::widgets::Block;
 use std::cell::Cell;
 
-struct NewBackendControl<'a>(Line<'a>, Option<(usize, String)>);
+struct CloudEnvironmentControl<'a> {
+    line: Line<'a>,
+    environment_index: usize,
+    environment: String,
+}
 
-impl Renderable for NewBackendControl<'_> {
+impl Renderable for CloudEnvironmentControl<'_> {
     fn render(&self, area: Rect, buf: &mut Buffer) {
-        let mut line = self.0.clone();
-        if let Some((index, environment)) = &self.1 {
-            let reserved: usize = line.iter().map(span_width).sum();
-            let environment = truncate_line_with_ellipsis_if_overflow(
-                Line::from(environment.clone()),
-                usize::from(area.width).saturating_sub(reserved),
-            );
-            line.spans.splice(*index..*index, environment.spans);
-        }
+        let mut line = self.line.clone();
+        let reserved: usize = line.iter().map(span_width).sum();
+        let environment = truncate_line_with_ellipsis_if_overflow(
+            Line::from(self.environment.clone()),
+            usize::from(area.width).saturating_sub(reserved),
+        );
+        line.spans.splice(
+            self.environment_index..self.environment_index,
+            environment.spans,
+        );
         Widget::render(line, area, buf);
     }
 
@@ -477,7 +482,7 @@ impl ChatWidget {
                     target,
                     show_cancel: !options.dot_reply_panel,
                 }))
-            } else if let Some((cycle, environment)) = self.visible_new_backend_control() {
+            } else if let Some((cycle, Some(environment))) = self.visible_new_backend_control() {
                 let mut spans = vec!["  ".into(), cycle.unwrap_or("Cloud").into()];
                 let keymap = self.bottom_pane.keymap();
                 if cycle.is_some()
@@ -485,17 +490,18 @@ impl ChatWidget {
                 {
                     spans.extend(["  ".into(), key.into(), " cycle".dim()]);
                 }
-                let environment = environment.map(|name| {
-                    spans.push(" - ".dim());
-                    let index = spans.len();
-                    if let Some(key) =
-                        keymap.primary_hint(KeymapContext::Global, "choose_cloud_environment")
-                    {
-                        spans.extend(["  ".into(), key.into(), " change".dim()]);
-                    }
-                    (index, name.to_owned())
-                });
-                RenderableItem::Owned(Box::new(NewBackendControl(Line::from(spans), environment)))
+                spans.push(" - ".dim());
+                let environment_index = spans.len();
+                if let Some(key) =
+                    keymap.primary_hint(KeymapContext::Global, "choose_cloud_environment")
+                {
+                    spans.extend(["  ".into(), key.into(), " change".dim()]);
+                }
+                RenderableItem::Owned(Box::new(CloudEnvironmentControl {
+                    line: Line::from(spans),
+                    environment_index,
+                    environment: environment.to_owned(),
+                }))
             } else {
                 return bottom_pane;
             };
