@@ -1309,7 +1309,7 @@ pub const FEATURES: &[FeatureSpec] = &[
         audience: Audience::General,
         key: "tui_workspace",
         stage: Stage::Stable,
-        default_enabled: true,
+        default_enabled: false,
     },
     FeatureSpec {
         id: Feature::TuiMultiBackend,

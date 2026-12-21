@@ -180,7 +180,6 @@ fn empty_tui_table_uses_config_defaults() {
                 condition: NotificationCondition::Unfocused,
             },
             animations: true,
-            show_tooltips: true,
             show_server_version_notice: true,
             auto_recap: true,
             question_esc_back: true,

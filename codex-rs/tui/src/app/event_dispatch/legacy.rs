@@ -43,6 +43,10 @@ impl App {
                 self.pending_update_action = Some(UpdateAction::Daemon(source));
                 return Ok(self.handle_exit_mode(app_server, ExitMode::Immediate).await);
             }
+            AppEvent::RunQudiksUpdate => {
+                self.pending_update_action = Some(UpdateAction::QudiksBinary);
+                return Ok(self.handle_exit_mode(app_server, ExitMode::ShutdownFirst).await);
+            }
             AppEvent::UserVerificationApproved { prompt_cancelled, thread_id, server_name, request_id } => {
                 if !prompt_cancelled.is_cancelled() {
                     Box::pin(self.start_user_verification(app_server, thread_id, server_name, request_id, prompt_cancelled)).await?;

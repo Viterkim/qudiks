@@ -630,6 +630,7 @@ impl ChatWidget {
             SlashCommand::Rc => self.app_event_tx.send(AppEvent::RemoteControl(
                 crate::app::remote_control::Action::Menu,
             )),
+            SlashCommand::Update => self.open_qudiks_update_prompt(),
             SlashCommand::Warnings => self.app_event_tx.send(AppEvent::OpenWarnings),
             SlashCommand::Status => {
                 let quota_request = self.rate_limit_source().map(|_| uuid::Uuid::new_v4());
@@ -654,7 +655,16 @@ impl ChatWidget {
             }
             SlashCommand::Usage => {
                 if self.ensure_usage_command_available() {
-                    self.open_usage_menu();
+                    if self.is_github_copilot_provider() {
+                        self.show_github_copilot_usage();
+                    } else if matches!(
+                        self.config.model_provider_id.as_str(),
+                        "openai-api" | "claude-api" | "endpoint"
+                    ) {
+                        self.show_api_usage();
+                    } else {
+                        self.open_usage_menu();
+                    }
                 }
             }
             SlashCommand::Ide => {
@@ -941,16 +951,25 @@ impl ChatWidget {
             }
             SlashCommand::Usage => {
                 if self.ensure_usage_command_available() {
-                    match crate::analytics::TokenActivityView::parse(trimmed) {
-                        Some(view) => self
-                            .app_event_tx
-                            .send(AppEvent::OpenAnalytics { view: Some(view) }),
-                        None if crate::analytics::member_usage_hidden() => {
-                            self.add_error_message("Usage: /usage".to_string());
+                    if self.is_github_copilot_provider() {
+                        self.handle_copilot_usage_args(trimmed);
+                    } else if matches!(
+                        self.config.model_provider_id.as_str(),
+                        "openai-api" | "claude-api" | "endpoint"
+                    ) {
+                        self.show_api_usage();
+                    } else {
+                        match crate::analytics::TokenActivityView::parse(trimmed) {
+                            Some(view) => self
+                                .app_event_tx
+                                .send(AppEvent::OpenAnalytics { view: Some(view) }),
+                            None if crate::analytics::member_usage_hidden() => {
+                                self.add_error_message("Usage: /usage".to_string());
+                            }
+                            None => self.add_error_message(
+                                "Usage: /usage [daily|weekly|cumulative]".to_string(),
+                            ),
                         }
-                        None => self.add_error_message(
-                            "Usage: /usage [daily|weekly|cumulative]".to_string(),
-                        ),
                     }
                 }
             }
@@ -1443,6 +1462,10 @@ impl ChatWidget {
         false
     }
 
+    fn is_github_copilot_provider(&self) -> bool {
+        self.config.model_provider_id == "github-copilot"
+    }
+
     fn queued_command_drain_result(&self, cmd: SlashCommand) -> QueueDrain {
         if self.is_user_turn_pending_or_running()
             || (!self.bottom_pane.no_modal_or_popup_active()
@@ -1522,6 +1545,7 @@ impl ChatWidget {
             | SlashCommand::Quit
             | SlashCommand::Exit
             | SlashCommand::Logout
+            | SlashCommand::Update
             | SlashCommand::Mention
             | SlashCommand::Skills
             | SlashCommand::Import

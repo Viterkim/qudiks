@@ -15,9 +15,12 @@ const RATE_LIMIT_RESET_CONFIRMATION_VIEW_ID: &str = "rate-limit-reset-confirmati
 
 impl ChatWidget {
     pub(super) fn usage_command_available(&self) -> bool {
-        self.has_codex_backend_auth
+        matches!(
+            self.config.model_provider_id.as_str(),
+            "github-copilot" | "openai-api" | "claude-api" | "endpoint"
+        ) || (self.has_codex_backend_auth
             && self.rate_limit_source() == Some(RateLimitSource::Account)
-            && (self.usage_menu_supports_resets() || !crate::analytics::member_usage_hidden())
+            && (self.usage_menu_supports_resets() || !crate::analytics::member_usage_hidden()))
     }
 
     // A gateway can use ChatGPT sign-in, but account resets don't apply to gateway spend.

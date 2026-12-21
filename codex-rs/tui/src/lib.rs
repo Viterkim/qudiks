@@ -1305,7 +1305,9 @@ async fn run_ratatui_app(
     let uses_remote_workspace = app_server_target.uses_remote_workspace();
     let workload_identity_selected = is_workload_identity_selected();
 
-    tooltips::announcement::prewarm(initial_config.http_client_factory());
+    if initial_config.model_provider_id != "github-copilot" {
+        tooltips::announcement::prewarm(initial_config.http_client_factory());
+    }
 
     // Forward panic reports through tracing so they appear in the UI status
     // line, but do not swallow the default/color-eyre panic handler.
@@ -1697,7 +1699,7 @@ async fn run_ratatui_app(
             terminal_restore_guard.restore_silently();
             let _ = tui.terminal.clear();
             Ok(AppExitInfo::fatal(format!(
-                "No saved session found with ID {id_str}. Run `codex {action}` without an ID to choose from existing sessions."
+                "No saved session found with ID {id_str}. Run `qudiks {action}` without an ID to choose from existing sessions."
             )))
         };
 

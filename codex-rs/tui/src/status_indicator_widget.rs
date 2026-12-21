@@ -45,11 +45,13 @@ pub(crate) use timer::StatusTimer;
 
 #[path = "summary_shimmer.rs"]
 mod summary_shimmer;
+use summary_shimmer::FIRST_SWEEP_DURATION;
 use summary_shimmer::summary_shimmer;
 
 pub(crate) const STATUS_DETAILS_DEFAULT_MAX_LINES: usize = 3;
 const DETAILS_PREFIX: &str = "  └ ";
 const HEADING_INTERVAL: Duration = Duration::from_millis(/*millis*/ 3500);
+const STATUS_ANIMATION_INTERVAL: Duration = crate::motion::LOADING_FRAME_INTERVAL;
 
 #[derive(Clone, Debug)]
 struct HeaderSample {
@@ -173,10 +175,17 @@ impl StatusIndicatorWidget {
     }
 
     fn header_spans(&self, now: Instant, columns: usize) -> Vec<Span<'static>> {
+        let elapsed = now.saturating_duration_since(self.header_started_at);
         summary_shimmer(
-            self.header(),
-            now.saturating_duration_since(self.header_started_at),
-            self.shimmer_motion(),
+            self.sample
+                .as_ref()
+                .map_or_else(|| self.header(), |sample| &sample.header.text),
+            elapsed,
+            if elapsed < FIRST_SWEEP_DURATION {
+                self.shimmer_motion()
+            } else {
+                MotionMode::Reduced
+            },
             columns,
             self.sample.as_ref(),
         )
@@ -314,14 +323,21 @@ impl StatusIndicator<'_> {
         let now = row.prepared_at.unwrap_or_else(Instant::now);
         let elapsed_duration = self.timer.display_elapsed_at(now);
         let pretty_elapsed = fmt_elapsed_compact(elapsed_duration.as_secs());
-        let progress =
-            MotionMode::from_animations_enabled(row.animations_enabled && row.effects.progress);
+        let show_progress = row.animations_enabled && row.effects.progress;
+        let header_elapsed = now.saturating_duration_since(row.header_started_at);
+        let progress = MotionMode::from_animations_enabled(
+            show_progress && header_elapsed < FIRST_SWEEP_DURATION,
+        );
         let mut spans = Vec::with_capacity(5);
         let mut label_columns = usize::from(width);
         if let Some(indicator) = activity_indicator(
             Some(self.timer.last_resume_at),
             progress,
-            ReducedMotionIndicator::Hidden,
+            if show_progress {
+                ReducedMotionIndicator::StaticBullet
+            } else {
+                ReducedMotionIndicator::Hidden
+            },
         ) {
             label_columns = label_columns.saturating_sub(indicator.width() + 1);
             spans.push(indicator);
@@ -414,17 +430,28 @@ impl Renderable for StatusIndicator<'_> {
         }
         // Timer-only redraws can make screen readers repeat the entire status line.
         // With animations off, elapsed time catches up on the next content or input redraw.
-        let delay = if !self.row.animations_enabled {
-            None
-        } else if self.row.effects.progress
-            || (self.row.effects.shimmer && !contains_rtl_or_arabic_number(self.row.header()))
-        {
-            Some(Duration::from_millis(32))
-        } else {
-            self.timer.next_tick_delay(Instant::now())
-        };
-        if let Some(delay) = delay {
-            self.row.frame_requester.schedule_frame_in(delay);
+        let now = self.row.prepared_at.unwrap_or_else(Instant::now);
+        if self.row.animations_enabled {
+            let elapsed = now.saturating_duration_since(self.row.header_started_at);
+            let mut next = self.timer.next_tick_delay(now);
+            if self.row.effects.shimmer
+                && let Some(sample) = &self.row.sample
+                && let Some(at) = sample.next_sample.filter(|&at| at > now)
+            {
+                let delay = at.saturating_duration_since(now);
+                next = Some(next.map_or(delay, |current| current.min(delay)));
+            }
+            if elapsed < FIRST_SWEEP_DURATION
+                && (self.row.effects.progress
+                    || (self.row.effects.shimmer
+                        && !contains_rtl_or_arabic_number(self.row.header())))
+            {
+                let delay = STATUS_ANIMATION_INTERVAL.min(FIRST_SWEEP_DURATION - elapsed);
+                next = Some(next.map_or(delay, |current| current.min(delay)));
+            }
+            if let Some(delay) = next {
+                self.row.frame_requester.schedule_frame_in(delay);
+            }
         }
         Paragraph::new(Text::from(self.lines(area.width))).render(area, buf);
     }
@@ -460,12 +487,13 @@ mod tests {
 
     #[test]
     fn status_redraws_follow_animation_settings() {
-        for (header, animations, progress, expected_ms) in [
-            ("Working", false, true, None),
-            ("שלום עולם", true, false, Some(1_000)),
-            ("Checking lines ١٢-٣٤", true, false, Some(1_000)),
-            ("Working", true, false, Some(32)),
-            ("שלום עולם", true, true, Some(32)),
+        for (header, animations, progress, elapsed_ms, expected_ms) in [
+            ("Working", false, true, 0, None),
+            ("שלום עולם", true, false, 0, Some(1_000)),
+            ("Checking lines ١٢-٣٤", true, false, 0, Some(1_000)),
+            ("Working", true, false, 0, Some(100)),
+            ("שלום עולם", true, true, 0, Some(100)),
+            ("Working", true, true, 2_000, Some(1_000)),
         ] {
             let (tx, _rx) = unbounded_channel();
             let (requester, mut requests) = FrameRequester::test_channel();
@@ -479,10 +507,11 @@ mod tests {
                     ..Default::default()
                 },
             );
-            row.update_header(header.to_owned());
             let timer = StatusTimer::default();
+            row.update_header(header.to_owned());
             let area = Rect::new(0, 0, 80, 1);
-            let before = timer.last_resume_at;
+            row.prepare_frame(timer.last_resume_at + Duration::from_millis(elapsed_ms));
+            let before = Instant::now();
             row.with_timer(&timer)
                 .render(area, &mut Buffer::empty(area));
             let after = Instant::now();

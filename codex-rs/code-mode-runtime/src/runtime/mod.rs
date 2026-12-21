@@ -7,6 +7,7 @@ mod module_loader;
 mod timers;
 mod value;
 
+use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
@@ -158,7 +159,8 @@ struct RuntimeConfig {
 
 pub(super) struct RuntimeState {
     event_tx: RuntimeEventSender,
-    pending_tool_calls: HashMap<String, v8::Global<v8::PromiseResolver>>,
+    pending_tool_calls: HashMap<String, PendingToolCall>,
+    running_shell_sessions: BTreeSet<i64>,
     pending_timeouts: HashMap<u64, timers::ScheduledTimeout>,
     stored_values: HashMap<String, Arc<JsonValue>>,
     stored_value_writes: HashMap<String, Arc<JsonValue>>,
@@ -168,6 +170,12 @@ pub(super) struct RuntimeState {
     tool_call_id: String,
     runtime_command_tx: std_mpsc::Sender<RuntimeCommand>,
     exit_requested: bool,
+}
+
+struct PendingToolCall {
+    resolver: v8::Global<v8::PromiseResolver>,
+    tool_index: usize,
+    polled_shell_session: Option<i64>,
 }
 
 pub(super) enum CompletionState {
@@ -198,6 +206,7 @@ fn run_runtime(
     scope.set_slot(RuntimeState {
         event_tx: event_tx.clone(),
         pending_tool_calls: HashMap::new(),
+        running_shell_sessions: BTreeSet::new(),
         pending_timeouts: HashMap::new(),
         stored_values: config.stored_values,
         stored_value_writes: HashMap::new(),
@@ -315,6 +324,16 @@ fn send_scope_result(
     // Error rendering can itself run JS getters, including exit(). Capture
     // the result only after every call into the exiting isolate has returned.
     let state = scope.get_slot::<RuntimeState>();
+    if let Some(state) = state {
+        // Keep session IDs visible when a script prints only the command's stdout.
+        for session_id in &state.running_shell_sessions {
+            let _ = event_tx.blocking_send(RuntimeEvent::ContentItem(OutputItem::InputText {
+                text: format!(
+                    "Process yielded with session_id {session_id}. Poll with tools.write_stdin({{session_id: {session_id}, chars: \"\"}})."
+                ),
+            }));
+        }
+    }
     let stored_value_writes = state
         .map(|state| state.stored_value_writes.clone())
         .unwrap_or_default();

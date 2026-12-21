@@ -339,6 +339,7 @@ impl ChatWidget {
             thread_settings_confirmed: false,
             confirmed_permissions: None,
             provider_error: None,
+            copilot_usage: Default::default(),
             fork_in_progress: false,
             misalignment_policy_violation: None,
             normal_placeholder_text: placeholder,

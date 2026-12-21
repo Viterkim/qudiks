@@ -191,12 +191,14 @@ impl App {
                     | AppEvent::TranscriptCopyClosed
                     | AppEvent::ConfirmDaemonUpdate(_)
                     | AppEvent::RunDaemonUpdate(_)
+                    | AppEvent::RunQudiksUpdate
                     | AppEvent::ThreadInterruptFailed(_)
                     | AppEvent::OlderThreadHistoryLoaded { .. }
                     | AppEvent::InsertHistoryCell(_)
                     | AppEvent::CloudFeedbackReady(..)
                     | AppEvent::InsertRecoveredHistoryCell { .. }
                     | AppEvent::CompleteBackgroundCommand(_)
+                    | AppEvent::CopilotStatusUsageLoaded { .. }
                     | AppEvent::CommitRealtimeTranscriptHistory
                     | AppEvent::SideCreated { .. }
                     | AppEvent::SideChatRemovalFinished { .. }
@@ -1388,6 +1390,15 @@ impl App {
                 self.overlay = Some(Overlay::Analytics(view));
                 tui.frame_requester().schedule_frame();
             }
+            AppEvent::CopilotUsageLoaded { request_id, result } => {
+                self.chat_widget.on_copilot_usage_loaded(request_id, result);
+            }
+            AppEvent::CopilotStatusUsageLoaded { report, snapshot } => {
+                if let Some(report) = report.upgrade() {
+                    report.set_copilot_usage(snapshot);
+                    self.chat_widget.request_redraw();
+                }
+            }
             AppEvent::OpenRateLimitResetCredits => {
                 let request_id = self.chat_widget.show_rate_limit_reset_loading_popup();
                 self.refresh_rate_limits(
@@ -2395,6 +2406,7 @@ impl App {
             AppEvent::OpenDaemonMenu
             | AppEvent::ConfirmDaemonUpdate(..)
             | AppEvent::RunDaemonUpdate(..)
+            | AppEvent::RunQudiksUpdate
             | AppEvent::UserVerificationApproved { .. }
             | AppEvent::UserVerificationFinished { .. }
             | AppEvent::ContinueMisalignment(..)
